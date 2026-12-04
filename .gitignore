@@ -9,6 +9,10 @@ sample_data/output/
 *.obj
 *.mtl
 
+# Large local scratch media (keep sample_data/ and hero.png)
+video*.mp4
+hero img.png
+
 # OS generated
 Thumbs.db
 ehthumbs.db
