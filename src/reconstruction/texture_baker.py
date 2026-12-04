@@ -67,6 +67,9 @@ class TextureBaker:
         u_axis = np.cross(arbitrary, n)
         u_axis /= np.linalg.norm(u_axis)
         v_axis = np.cross(n, u_axis)
+        # Ensure v_axis points UP (-Y in camera space) for vertical walls so textures are right-side-up
+        if abs(n[1]) < 0.75 and v_axis[1] > 0:
+            v_axis = -v_axis
 
         centroid = np.mean(plane.inlier_points, axis=0)
 

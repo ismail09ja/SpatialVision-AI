@@ -69,34 +69,37 @@ class MetricDepthEstimator:
         detected_mode = self.detect_scene_type(rgb_image) if scene_mode == "auto" else scene_mode
 
         if detected_mode == "wall":
-            # True pinhole planar geometry for a vertical wall at distance D
-            # A flat wall at distance D produces depth: Z(u,v) = D * sqrt(1 + ((u-cx)/fx)^2 + ((v-cy)/fy)^2)
-            d_nominal = 2.2 * scale_factor  # Typical indoor shooting distance (~2.2 meters)
-            tan_x = (u - cx) / fx
-            tan_y = (v - cy) / fy
-            # Optical ray distance
-            depth_m = d_nominal * np.sqrt(1.0 + tan_x**2 + tan_y**2)
+            # Flat vertical wall at distance D has constant Z-depth D in pinhole camera coordinates
+            d_nominal = 2.4 * scale_factor
+            depth_m = np.full((h, w), d_nominal, dtype=np.float32)
 
             # Subtle surface relief from visual texture (switchboards, frames, texture)
-            texture_relief = (gray - cv2.GaussianBlur(gray, (15, 15), 0)) * 0.05
+            texture_relief = (gray - cv2.GaussianBlur(gray, (15, 15), 0)) * 0.04
             depth_m = depth_m + texture_relief
 
         else:
-            # Multi-surface room walkthrough
+            # Multi-surface room walkthrough: flat back wall intersected by horizontal floor/ceiling
+            z_wall = np.full((h, w), 2.8 * scale_factor, dtype=np.float32)
+
             v_offset = (v - cy) / fy
-            floor_depth = np.where(v_offset > 0.08, self.nominal_cam_height / np.maximum(v_offset, 0.08), 5.0)
+            floor_depth = np.where(
+                v_offset > 0.05,
+                (self.nominal_cam_height * scale_factor) / np.maximum(v_offset, 0.05),
+                z_wall,
+            )
 
-            ceil_height = 2.8 - self.nominal_cam_height
+            ceil_height = (2.8 - self.nominal_cam_height) * scale_factor
             v_offset_up = (cy - v) / fy
-            ceil_depth = np.where(v_offset_up > 0.08, ceil_height / np.maximum(v_offset_up, 0.08), 5.0)
+            ceil_depth = np.where(
+                v_offset_up > 0.05,
+                ceil_height / np.maximum(v_offset_up, 0.05),
+                z_wall,
+            )
 
-            u_norm = np.abs((u - cx) / fx)
-            wall_depth = 3.2 + 0.5 * u_norm
+            base_depth = np.where(v > cy, np.minimum(z_wall, floor_depth), z_wall)
+            base_depth = np.where(v < cy, np.minimum(base_depth, ceil_depth), base_depth)
 
-            base_depth = np.where(v > cy + 0.15 * h, floor_depth, wall_depth)
-            base_depth = np.where(v < cy - 0.25 * h, ceil_depth, base_depth)
-
-            texture_variation = (gray - cv2.GaussianBlur(gray, (21, 21), 0)) * 0.3
+            texture_variation = (gray - cv2.GaussianBlur(gray, (21, 21), 0)) * 0.15
             depth_m = base_depth + texture_variation
 
         depth_smoothed = cv2.bilateralFilter(

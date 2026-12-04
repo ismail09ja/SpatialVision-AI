@@ -22,10 +22,11 @@ class CameraIntrinsics:
         self.width = width
         self.height = height
 
-        # If focal length is not provided, estimate from default smartphone horizontal FOV
+        # If focal length is not provided, estimate from default smartphone FOV along longest sensor axis
         if fx is None or fy is None:
             hfov_rad = np.radians(hfov_deg)
-            self.fx = (width / 2.0) / np.tan(hfov_rad / 2.0)
+            ref_dim = float(max(width, height))
+            self.fx = (ref_dim / 2.0) / np.tan(hfov_rad / 2.0)
             self.fy = self.fx  # Assume square pixels
         else:
             self.fx = float(fx)
@@ -103,10 +104,14 @@ class VideoSampler:
         if not cap.isOpened():
             raise ValueError(f"Could not open video file {video_path}")
 
+        if hasattr(cv2, "CAP_PROP_ORIENTATION_AUTO"):
+            cap.set(cv2.CAP_PROP_ORIENTATION_AUTO, 1)
+
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         orig_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         orig_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        meta_rot = int(cap.get(cv2.CAP_PROP_ORIENTATION_META)) if hasattr(cv2, "CAP_PROP_ORIENTATION_META") else 0
 
         candidate_frames = []
         timestamps = []
@@ -121,6 +126,13 @@ class VideoSampler:
                 break
 
             if frame_idx % step == 0:
+                # Fallback rotation if OpenCV headless did not apply orientation metadata
+                if meta_rot in (90, 270) and frame.shape[1] > frame.shape[0]:
+                    rot_code = cv2.ROTATE_90_CLOCKWISE if meta_rot == 90 else cv2.ROTATE_90_COUNTERCLOCKWISE
+                    frame = cv2.rotate(frame, rot_code)
+                elif meta_rot == 180 and orig_w == frame.shape[1] and orig_h == frame.shape[0]:
+                    if hasattr(cv2, "CAP_PROP_ORIENTATION_AUTO") and cap.get(cv2.CAP_PROP_ORIENTATION_AUTO) == 0:
+                        frame = cv2.rotate(frame, cv2.ROTATE_180)
                 resized = self.resize_preserving_aspect(frame)
                 score = self.compute_blur_score(resized)
                 candidate_frames.append(resized)
