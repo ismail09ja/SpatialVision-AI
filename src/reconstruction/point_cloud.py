@@ -73,26 +73,46 @@ class PointCloudReconstructor:
                 matches = sorted(matches, key=lambda x: x.distance)
 
                 if len(matches) >= 8:
-                    pts1 = np.float32([kp1[m.queryIdx].pt for m in matches[:100]])
-                    pts2 = np.float32([kp2[m.trainIdx].pt for m in matches[:100]])
+                    pts1 = np.ascontiguousarray(
+                        [kp1[m.queryIdx].pt for m in matches[:100]], dtype=np.float64
+                    ).reshape(-1, 2)
+                    pts2 = np.ascontiguousarray(
+                        [kp2[m.trainIdx].pt for m in matches[:100]], dtype=np.float64
+                    ).reshape(-1, 2)
+                    k_mat = np.ascontiguousarray(k_matrix, dtype=np.float64)
 
-                    E, mask = cv2.findEssentialMat(
-                        pts1, pts2, k_matrix, method=cv2.RANSAC, prob=0.999, threshold=1.0
+                    valid_inputs = (
+                        len(np.unique(pts1, axis=0)) >= 5
+                        and len(np.unique(pts2, axis=0)) >= 5
+                        and k_mat.shape == (3, 3)
+                        and np.isfinite(k_mat).all()
+                        and k_mat[0, 0] > 0
+                        and k_mat[1, 1] > 0
                     )
-                    if E is not None and E.shape == (3, 3):
-                        _, R_rel, t_rel, _ = cv2.recoverPose(E, pts1, pts2, k_matrix, mask=mask)
 
-                        # Compute real visual shift
-                        shift_px = float(np.median(np.linalg.norm(pts2 - pts1, axis=1)))
-                        # Scale displacement based on real visual shift (do NOT inject fake forward motion)
-                        step_length_m = min(shift_px / 120.0, 0.25)
-                        t_metric = t_rel * step_length_m
+                    if valid_inputs:
+                        try:
+                            E, mask = cv2.findEssentialMat(
+                                pts1, pts2, k_mat, method=cv2.RANSAC, prob=0.999, threshold=1.0
+                            )
+                            if E is not None and E.shape == (3, 3):
+                                _, R_rel, t_rel, _ = cv2.recoverPose(
+                                    E, pts1, pts2, k_mat, mask=mask
+                                )
 
-                        # Accumulate pose: P_world = curr_R @ P_cam + curr_t
-                        curr_t = curr_t + curr_R @ t_metric
-                        curr_R = curr_R @ R_rel
-                        poses.append(CameraPose(R=curr_R.copy(), t=curr_t.copy()))
-                        continue
+                                # Compute real visual shift
+                                shift_px = float(np.median(np.linalg.norm(pts2 - pts1, axis=1)))
+                                # Scale displacement based on real visual shift (do NOT inject fake forward motion)
+                                step_length_m = min(shift_px / 120.0, 0.25)
+                                t_metric = t_rel * step_length_m
+
+                                # Accumulate pose: P_world = curr_R @ P_cam + curr_t
+                                curr_t = curr_t + curr_R @ t_metric
+                                curr_R = curr_R @ R_rel
+                                poses.append(CameraPose(R=curr_R.copy(), t=curr_t.copy()))
+                                continue
+                        except cv2.error:
+                            pass
 
             # Fallback if feature matching is sparse: keep camera stationary (NO artificial forward drift)
             poses.append(CameraPose(R=curr_R.copy(), t=curr_t.copy()))
